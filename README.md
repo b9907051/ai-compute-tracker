@@ -23,7 +23,7 @@
 
 | 指數 | 發布者 | 性質 | 取得方式 | 收集器 |
 |---|---|---|---|---|
-| Computable GPU Index (CGI) | Computable | 固定 29 家面板牌價、四分位間投票平均、開源可重算 | 開放 flat files / REST，無需金鑰（資料 CC BY-NC 4.0） | `cgi` 自動 |
+| Computable GPU Index (CGI) | Computable | 固定供應商面板的牌價（每種晶片 8～17 家）、四分位間投票平均、開源可重算 | 開放 flat files / REST，無需金鑰（資料 CC BY-NC 4.0） | `cgi` 自動 |
 | Ornn Compute Price Index (OCPI) | Ornn | 實際成交的成交量加權平均，Bloomberg / ICE 期貨參考 | `/api/index` 需要 API key（data.ornn.com 免費註冊）；未設定金鑰時收集器會略過 | `ocpi`（需 `ORNN_API_KEY`） |
 | Silicon Data Rental Index (SDH100RT 等) | Silicon Data | 30+ 來源、每日 350 萬筆觀測 | 僅 Plus / Professional 訂閱者 API | `sdh`（需帳密） |
 | AxonIndex GCI | AxonIndex | 20+ 供應商、7 區域、流動性加權每日定盤 | 未見公開 API | 人工登錄 `data/index_manual.json` |
@@ -32,6 +32,10 @@
 python3 scripts/collect_indices.py                 # cgi + ocpi（免費）+ 人工登錄
 python3 scripts/collect_indices.py --only cgi --days 30 --dry-run
 ```
+
+**資料更正（2026-12-20）**：在這之前，CGI 那幾條線誤記成面板裡單一供應商的牌價（B300、B200、H200 是 Verda，H100 是 Voltage Park），不是指數。收集程式已改成只讀 `value_usd_gpu_hr`，2026-08-10 起的歷史全部換成發布者的指數值（2026-09-15 以前是發布者用目前的算法重算的）。
+
+同一天也更正 RunPod：B200、H200、H100 以前記的是社群機房的牌價，三個月沒有變過，而且那一層沒有貨；改成正式機房的牌價，並補上 B300。2026-09-16 到 12-19 的歷史取自 CGI 發布者每天公開的逐家紀錄（Computable GPU Index，CC BY-NC 4.0；來源欄寫 `computable`）。
 
 端點與 GPU 名稱對應都在 `data/index_sources.json`，若對方 API 路徑調整，改設定即可。截至 2026-09-18 在 GitHub Actions 上實測：Vast.ai、RunPod、Computable CGI、Ornn OTPI、OpenRouter 牌價皆可無金鑰取得；Ornn OCPI 需要免費 API key；OpenRouter 用量需要免費 API key；Lambda 與 Silicon Data 需付費／帳號金鑰。
 
@@ -99,7 +103,7 @@ python3 scripts/collect.py --only vast,list --dry-run   # 只跑部分來源、�
 | 來源 | 方式 | 需要 key |
 |---|---|---|
 | Vast.ai | 公開市集搜尋 API，取最便宜五分之一報價的中位數（隨需 + 競價） | 否 |
-| RunPod | 公開 GraphQL `gpuTypes`（secure / community / bid） | 選填 |
+| RunPod | 公開 GraphQL `gpuTypes`：B300、B200、H200、H100 取正式機房（Secure Cloud）牌價，其他晶片取社群機房（Community Cloud）牌價 | 選填 |
 | Lambda | `instance-types` API，多卡機型除以卡數 | 是 |
 | AWS / GCP / Azure / OCI / CoreWeave / Nebius / Crusoe… | `data/list_prices.json` 人工填寫，填入 `usd` 與 `verified_on` 後每天自動寫入快照 | — |
 

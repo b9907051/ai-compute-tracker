@@ -84,6 +84,12 @@ def collect_vast() -> list[tuple[str, str, str, float]]:
     return out
 
 
+# RunPod sells the same chip on two tiers. For the data-centre chips we record Secure Cloud: it is the tier that has stock and whose
+# price moves. Their Community Cloud price is only a "from" price (unchanged for three months, nothing to rent on 2026-12-20).
+# The other chips keep the Community Cloud price, so their history stays comparable.
+RUNPOD_SECURE = {"b300", "b200", "h200", "h100-sxm"}
+
+
 def collect_runpod():
     out = []
     idx = alias_index("runpod")
@@ -98,9 +104,8 @@ def collect_runpod():
             continue
         lp = gt.get("lowestPrice") or {}
         secure, community = gt.get("securePrice"), gt.get("communityPrice")
-        # RunPod's advertised "from" price is the community-cloud on-demand rate; the lowestPrice block just echoes it.
-        # A community price far below secure is a placeholder (e.g. MI300X 0.5 vs 2.39) -> fall back to secure.
-        od = community if (community and secure and community >= 0.3 * secure) else (secure or community or lp.get("uninterruptablePrice"))
+        # Other chips: the community price, unless it is far below secure = a placeholder (e.g. MI300X 0.5 vs 2.39) -> secure.
+        od = secure if gpu_id in RUNPOD_SECURE else community if (community and secure and community >= 0.3 * secure) else (secure or community or lp.get("uninterruptablePrice"))
         spot = lp.get("minimumBidPrice")
         print(f"  [runpod] {gt.get('id')}: secure={gt.get('securePrice')} community={gt.get('communityPrice')} lowest={lp}")
         if od:

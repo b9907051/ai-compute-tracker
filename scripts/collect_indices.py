@@ -2,7 +2,7 @@
 """Collect third-party GPU rental price *indices* into data/indices.json.
 
 Sources are configured in data/index_sources.json (endpoints editable without code changes):
-  cgi   Computable GPU Index      – open flat files / API, no key
+  cgi   Computable GPU Index      – open REST API (day files as fallback), no key
   ocpi  Ornn Compute Price Index  – free tier (latest + 3 months, 5 GPUs), no key
   sdh   Silicon Data indices      – paid API; needs SILICONDATA_USERNAME / SILICONDATA_PASSWORD
   gci   AxonIndex                 – no public API; values come from data/index_manual.json
@@ -71,81 +71,49 @@ def extract_points(doc, default_date=None):
 
 # ----------------------------------------------------------------- adapters
 def collect_cgi(days):
-    """Computable GPU Index. latest.json lists per-SKU entries like
-    {"sku": "H100", "versions": {"current_version": 7, "methodology_id": "h100_sxm_v1_calc_v16", ...}}.
-    Published record layout (from the project's reproduce script):
-      {base}/{prefix}/observations/{YYYY}/{MM}/{DD}.json   prefix = {sku}/v{version}
-      {base}/{prefix}/composites/{methodology_id}/{DATE}.json
-    Case of the sku segment is unknown, so both are tried; the REST API is the last resort."""
-    src = SOURCES["cgi"]; base = src["endpoint"]["flat_base"].rstrip("/")
-    api = src["endpoint"].get("api_base", "https://api.getcomputable.com/v1/index").rstrip("/")
-    latest = http_json(f"{base}/latest.json")
-    entries = [d for d in walk(latest) if isinstance(d.get("sku"), str) and isinstance(d.get("versions"), dict)]
-    if not entries:
-        entries = [d for d in walk(latest) if isinstance(d.get("sku"), str)]
-    if not entries:
-        print(f"  [cgi] no sku entries; latest.json head={json.dumps(latest)[:400]}", file=sys.stderr)
+    """Computable GPU Index (CGI). Anonymous REST API: GET {api_base}/{SKU}/history?limit=2976[&cursor=...]
+    -> {"data": {"values": [{"observed_at", "value_usd_gpu_hr", "status", "unit", ...}, ... newest first], "next_cursor"}}
+    One value per 15 minutes as published, last 90 days. We keep the last value of each UTC day.
+
+    `value_usd_gpu_hr` is the index and the only field read here. A full record also lists the panel's receipts, i.e. every
+    provider's own list price; until 2026-12-20 the generic extract_points() took the last receipt (Verda for B300, B200
+    and H200, Voltage Park for H100), so what we stored as "CGI" was one provider's price. Do not use it for this source."""
+    src = SOURCES["cgi"]; ep = src["endpoint"]
+    api = ep.get("api_base", "https://api.getcomputable.com/v1/index").rstrip("/"); flat = ep["flat_base"].rstrip("/")
+    today = dt.datetime.now(dt.timezone.utc).date(); since = (today - dt.timedelta(days=days)).isoformat()
+
+    def keep(day, rows):
+        for r in rows:
+            t, v = str(r.get("observed_at") or ""), r.get("value_usd_gpu_hr")
+            if r.get("status") != "ok" or r.get("unit") != "USD/GPU/hour" or isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
+                continue
+            if DATE_RE.match(t) and t[:10] >= since and t > day.get(t[:10], ("", 0))[0]:
+                day[t[:10]] = (t, round(float(v), 4))
+
     out = []
-    today = dt.date.today()
-
-    def fetch(url):
-        try:
-            return http_json(url), None
-        except urllib.error.HTTPError as e:
-            try: body = e.read().decode()[:160]
-            except Exception: body = ""
-            return None, f"{e.code} {body.strip()[:120]}"
-
     for gpu_id, sku in src["gpus"].items():
-        entry = next((v for v in entries if str(v.get("sku")).lower() == sku), None)
-        if not entry:
-            print(f"  [cgi] sku {sku} not in latest.json (have {sorted({str(v.get('sku')) for v in entries})})", file=sys.stderr); continue
-        ver = entry.get("versions") if isinstance(entry.get("versions"), dict) else entry
-        cv = ver.get("current_version") or ver.get("version") or entry.get("current_version") or 1
-        meth = ver.get("methodology_id") or entry.get("methodology_id")
-        sku_variants = dict.fromkeys([sku, sku.upper(), str(entry.get("sku"))])
-        prefixes = [entry.get("history_path")] if entry.get("history_path") else []
-        for sv in sku_variants:
-            prefixes.append(f"{sv}/v{cv}")
-        # pattern candidates for one day's file
-        patterns = []
-        for pre in prefixes:
-            patterns.append(lambda d, pre=pre: f"{base}/{pre.strip('/')}/observations/{d:%Y}/{d:%m}/{d:%d}.json")
-        if meth:
-            for sv in sku_variants:
-                patterns.append(lambda d, sv=sv: f"{base}/{sv}/composites/{meth}/{d.isoformat()}.json")
-                patterns.append(lambda d, sv=sv: f"{base}/{sv}/v{cv}/composites/{meth}/{d.isoformat()}.json")
-        chosen = None; errs = []
-        for pat in patterns:                       # find a pattern that answers for any of the last 3 days
-            for i in range(3):
+        sku = sku.upper(); day, cursor, via = {}, None, "history API"
+        try:
+            for _ in range(8):                         # 2976 rows = 31 days per page
+                q = {"limit": 2976, **({"cursor": cursor} if cursor else {})}
+                data = http_json(f"{api}/{sku}/history?" + urllib.parse.urlencode(q)).get("data") or {}
+                rows = data.get("values") or []
+                keep(day, rows); cursor = data.get("next_cursor")
+                if not rows or not cursor or str(rows[-1].get("observed_at"))[:10] < since: break
+        except Exception as e:  # noqa: BLE001
+            print(f"  [cgi] {sku}: history API failed: {e}", file=sys.stderr)
+        if not day:                                    # same values, one file per day (large): only the last two weeks
+            via = "day files"
+            for i in range(min(days, 14)):
                 d = today - dt.timedelta(days=i)
-                doc, err = fetch(pat(d))
-                if doc is not None: chosen = pat; break
-                errs.append(f"{pat(d)} -> {err}")
-            if chosen: break
-        got = 0
-        if chosen:
-            for i in range(days):
-                d = today - dt.timedelta(days=i)
-                doc, err = fetch(chosen(d))
-                if doc is None: continue
-                pts = extract_points(doc, default_date=d.isoformat())
-                v = pts.get(d.isoformat()) or (list(pts.values())[-1] if pts else None)
-                if v: out.append((d.isoformat(), "cgi", gpu_id, v)); got += 1
-            print(f"  [cgi] {sku}: {got} days via {chosen(today)}")
-            continue
-        print(f"  [cgi] {sku}: no flat-file pattern answered (v{cv}, {meth}); e.g. {errs[:2]}; trying API", file=sys.stderr)
-        for url in (f"{api}/{sku}/history?days={days}", f"{api}/{sku}/history?from={(today - dt.timedelta(days=days)).isoformat()}&to={today.isoformat()}",
-                    f"{api}/{sku}/history?start={(today - dt.timedelta(days=days)).isoformat()}&end={today.isoformat()}", f"{api}/{sku}/history?limit={days}",
-                    f"{api}/history?sku={sku}", f"{api}/{sku}/latest", f"{api}/latest/{sku}", f"{api}/{sku}"):
-            doc, err = fetch(url)
-            if doc is None:
-                print(f"  [cgi] {url} -> {err}", file=sys.stderr); continue
-            pts = extract_points(doc, default_date=today.isoformat())
-            if pts:
-                out += [(d, "cgi", gpu_id, v) for d, v in pts.items()]
-                print(f"  [cgi] {sku}: {len(pts)} days via {url}"); break
-            print(f"  [cgi] {url} answered but no points; head={json.dumps(doc)[:250]}", file=sys.stderr)
+                try: doc = http_json(f"{flat}/{sku}/published/observations/{d:%Y}/{d:%m}/{d:%d}.json")
+                except Exception as e:  # noqa: BLE001
+                    print(f"  [cgi] {sku} {d}: {e}", file=sys.stderr); continue
+                keep(day, (doc.get("data") or {}).get("observations") or [])
+        if not day:
+            print(f"  [cgi] {sku}: no index values", file=sys.stderr); continue
+        last = max(day); print(f"  [cgi] {sku}: {len(day)} days via {via}; {last} = {day[last][1]}")
+        out += [(d, "cgi", gpu_id, v) for d, (_, v) in sorted(day.items())]
     return out
 
 

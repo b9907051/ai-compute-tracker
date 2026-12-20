@@ -730,7 +730,7 @@
       let body = "";
       if (tight) body += `市場上「${tight.gpu.short}」幾乎一位難求——即使是可能被中斷的競價時段，價格也只比隨需價低 ${(100 - tight.ratio * 100).toFixed(0)}%，顯示留給撿便宜的閒置產能很少。`;
       if (loose && loose !== tight) body += `相對地，「${loose.gpu.short}」的競價價只要隨需價的 ${(loose.ratio * 100).toFixed(0)}%，代表市場上還有不少人願意折價出租閒置產能。`;
-      if (riser && faller && riser !== faller) body += `獨立機構指數也呼應這個分歧：過去 ${riser.days} 天「${riser.gpu.short}」累計${trendWord(riser.pct)} ${pctAbs(riser.pct)}%，「${faller.gpu.short}」則幾乎${trendWord(faller.pct, "上漲", "下跌")} ${pctAbs(faller.pct)}%。`;
+      if (riser && faller && riser !== faller) body += `獨立機構指數也呼應這個分歧：過去 ${riser.days} 天「${riser.gpu.short}」累計${trendWord(riser.pct)} ${pctAbs(riser.pct)}%，「${faller.gpu.short}」則${trendWord(faller.pct, "上漲", "下跌", "幾乎持平")} ${pctAbs(faller.pct)}%${faller.days !== riser.days ? `（${faller.days} 天）` : ""}。`;
       if (body) cards.push({
         badge: "供需信號", title: "領先晶片仍缺貨，成熟晶片轉入競爭", body,
         note: "資料脈絡：NVIDIA（GPU 供應商）、CoreWeave／Nebius／Lambda 等 AI 專用雲（產能出租方）",
